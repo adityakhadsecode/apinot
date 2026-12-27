@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ClayMichael2004/apinot/internal/buildinfo"
 	"github.com/ClayMichael2004/apinot/internal/config"
 	"github.com/ClayMichael2004/apinot/internal/model"
 	"github.com/ClayMichael2004/apinot/internal/providers"
@@ -128,5 +129,37 @@ func TestOpenAIInvalidJSONOn200CriticalAnd429ErrorBody(t *testing.T) {
 	}, srv429.URL)
 	if !strings.Contains(res429.Error, "insufficient_quota") {
 		t.Fatalf("expected 429 Error to preserve insufficient_quota snippet, got %q", res429.Error)
+	}
+}
+
+func TestOpenAIUserAgentPropagatesBuildVersion(t *testing.T) {
+	orig := buildinfo.Version()
+	t.Cleanup(func() { buildinfo.SetVersion(orig) })
+	buildinfo.SetVersion("v0.1.4")
+
+	var gotUA string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUA = r.Header.Get("User-Agent")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"gpt-4o"}]}`))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("OPENAI_API_KEY=sk-proj-test123\n"), 0644)
+	p := &openai.OpenAIProvider{}
+	res, err := p.CheckWithBaseURL(&providers.CheckContext{
+		Ctx:      context.Background(),
+		Client:   srv.Client(),
+		Resolver: config.NewSecretResolver(dir),
+	}, srv.URL)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if res.Status != model.StatusOK {
+		t.Fatalf("expected OK, got %s (err=%q)", res.Status, res.Error)
+	}
+	if gotUA != "apinot-CLI/0.1.4" {
+		t.Fatalf("User-Agent = %q, want %q", gotUA, "apinot-CLI/0.1.4")
 	}
 }

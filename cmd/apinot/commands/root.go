@@ -3,6 +3,7 @@ package commands
 import (
 	"fmt"
 
+	"github.com/ClayMichael2004/apinot/internal/buildinfo"
 	"github.com/spf13/cobra"
 )
 
@@ -43,8 +44,9 @@ Wasiliana, and OpenAI.`,
 
 // Execute runs the Cobra CLI.
 func Execute(version string) error {
-	appVersion = version
-	rootCmd.Version = version
+	buildinfo.SetVersion(version)
+	appVersion = buildinfo.Version()
+	rootCmd.Version = appVersion
 	return rootCmd.Execute()
 }
 
