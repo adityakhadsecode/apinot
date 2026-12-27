@@ -18,6 +18,7 @@ import (
 	"github.com/ClayMichael2004/apinot/internal/providers"
 	_ "github.com/ClayMichael2004/apinot/internal/providers/africastalking"
 	_ "github.com/ClayMichael2004/apinot/internal/providers/daraja"
+	_ "github.com/ClayMichael2004/apinot/internal/providers/twilio"
 )
 
 type panicProvider struct{}
@@ -507,5 +508,228 @@ func TestEngineProviderValidationAndSharedTransport(t *testing.T) {
 	}
 	if namedRes.Total != 1 || namedRes.Results[0].ID != "my-kenya-sms" {
 		t.Fatalf("expected 1 named check result for my-kenya-sms, got %+v", namedRes.Results)
+	}
+}
+
+func TestEngineDryRunMultiCredentialProviders(t *testing.T) {
+	// Clear ambient provider env vars so host environment cannot leak into dry-run detection.
+	for _, key := range []string{
+		"MPESA_CONSUMER_KEY", "DARAJA_CONSUMER_KEY", "MPESA_KEY",
+		"MPESA_CONSUMER_SECRET", "DARAJA_CONSUMER_SECRET", "MPESA_SECRET",
+		"TWILIO_ACCOUNT_SID", "TWILIO_SID", "TWILIO_AUTH_TOKEN", "TWILIO_TOKEN",
+		"AT_API_KEY", "AFRICASTALKING_API_KEY", "AFRICA_TALKING_KEY", "AFRICAS_TALKING_API_KEY",
+		"AT_USERNAME", "AFRICASTALKING_USERNAME", "AFRICA_TALKING_USERNAME", "AFRICAS_TALKING_USERNAME",
+	} {
+		t.Setenv(key, "")
+	}
+
+	type testCase struct {
+		name           string
+		envContent     string
+		cfg            *config.Config
+		providerFilter string
+		wantStatus     model.StatusLevel
+		wantDetailSub  string
+		forbidSecret   string
+	}
+
+	cases := []testCase{
+		{
+			name:           "daraja partial default env warns",
+			envContent:     "MPESA_CONSUMER_KEY=secret_mpesa_key_only\n",
+			cfg:            config.DefaultConfig(),
+			providerFilter: "daraja",
+			wantStatus:     model.StatusWarn,
+			wantDetailSub:  "consumer secret",
+			forbidSecret:   "secret_mpesa_key_only",
+		},
+		{
+			name:           "daraja complete default env ok",
+			envContent:     "MPESA_CONSUMER_KEY=k1\nMPESA_CONSUMER_SECRET=s1\n",
+			cfg:            config.DefaultConfig(),
+			providerFilter: "daraja",
+			wantStatus:     model.StatusOK,
+			wantDetailSub:  "ready",
+		},
+		{
+			name:       "daraja named check partial override warns",
+			envContent: "CUSTOM_MPESA_KEY=only_key_val\n",
+			cfg: &config.Config{
+				Version: 1,
+				Checks: []config.CheckConfig{
+					{
+						Name:              "daraja-prod",
+						Provider:          "daraja",
+						ConsumerKeyEnv:    "CUSTOM_MPESA_KEY",
+						ConsumerSecretEnv: "CUSTOM_MPESA_SECRET",
+					},
+				},
+			},
+			providerFilter: "daraja-prod",
+			wantStatus:     model.StatusWarn,
+			wantDetailSub:  "CUSTOM_MPESA_SECRET",
+			forbidSecret:   "only_key_val",
+		},
+		{
+			name:       "daraja single-slot override with missing default companion warns",
+			envContent: "CUSTOM_MPESA_KEY=only_key_val\n",
+			cfg: &config.Config{
+				Version: 1,
+				Checks: []config.CheckConfig{
+					{
+						Name:           "daraja-single-override",
+						Provider:       "daraja",
+						ConsumerKeyEnv: "CUSTOM_MPESA_KEY",
+					},
+				},
+			},
+			providerFilter: "daraja-single-override",
+			wantStatus:     model.StatusWarn,
+			wantDetailSub:  "consumer secret",
+			forbidSecret:   "only_key_val",
+		},
+		{
+			name:       "daraja single-slot override with default companion ok",
+			envContent: "CUSTOM_MPESA_KEY=only_key_val\nMPESA_CONSUMER_SECRET=default_secret_val\n",
+			cfg: &config.Config{
+				Version: 1,
+				Checks: []config.CheckConfig{
+					{
+						Name:           "daraja-single-override-ok",
+						Provider:       "daraja",
+						ConsumerKeyEnv: "CUSTOM_MPESA_KEY",
+					},
+				},
+			},
+			providerFilter: "daraja-single-override-ok",
+			wantStatus:     model.StatusOK,
+			wantDetailSub:  "ready",
+		},
+		{
+			name:           "twilio partial default env warns",
+			envContent:     "TWILIO_ACCOUNT_SID=AC1234567890\n",
+			cfg:            config.DefaultConfig(),
+			providerFilter: "twilio",
+			wantStatus:     model.StatusWarn,
+			wantDetailSub:  "auth token",
+			forbidSecret:   "AC1234567890",
+		},
+		{
+			name:       "twilio named check partial override warns",
+			envContent: "CUSTOM_TWILIO_SID=AC_override_only\n",
+			cfg: &config.Config{
+				Version: 1,
+				Checks: []config.CheckConfig{
+					{
+						Name:          "twilio-main",
+						Provider:      "twilio",
+						AccountSIDEnv: "CUSTOM_TWILIO_SID",
+						AuthTokenEnv:  "CUSTOM_TWILIO_TOKEN",
+					},
+				},
+			},
+			providerFilter: "twilio-main",
+			wantStatus:     model.StatusWarn,
+			wantDetailSub:  "CUSTOM_TWILIO_TOKEN",
+			forbidSecret:   "AC_override_only",
+		},
+		{
+			name:       "twilio named check complete overrides ok",
+			envContent: "CUSTOM_TWILIO_SID=AC_ok\nCUSTOM_TWILIO_TOKEN=tok_ok\n",
+			cfg: &config.Config{
+				Version: 1,
+				Checks: []config.CheckConfig{
+					{
+						Name:          "twilio-main",
+						Provider:      "twilio",
+						AccountSIDEnv: "CUSTOM_TWILIO_SID",
+						AuthTokenEnv:  "CUSTOM_TWILIO_TOKEN",
+					},
+				},
+			},
+			providerFilter: "twilio-main",
+			wantStatus:     model.StatusOK,
+			wantDetailSub:  "ready",
+		},
+		{
+			name:           "africas_talking partial default env without username warns",
+			envContent:     "AT_API_KEY=at_secret_only\n",
+			cfg:            config.DefaultConfig(),
+			providerFilter: "africas_talking",
+			wantStatus:     model.StatusWarn,
+			wantDetailSub:  "username",
+			forbidSecret:   "at_secret_only",
+		},
+		{
+			name:       "africas_talking named check partial override warns",
+			envContent: "CUSTOM_AT_KEY=at_override_only\n",
+			cfg: &config.Config{
+				Version: 1,
+				Checks: []config.CheckConfig{
+					{
+						Name:        "at-prod",
+						Provider:    "africas_talking",
+						APIKeyEnv:   "CUSTOM_AT_KEY",
+						UsernameEnv: "CUSTOM_AT_USER",
+					},
+				},
+			},
+			providerFilter: "at-prod",
+			wantStatus:     model.StatusWarn,
+			wantDetailSub:  "CUSTOM_AT_USER",
+			forbidSecret:   "at_override_only",
+		},
+		{
+			name:       "africas_talking named check complete overrides ok",
+			envContent: "CUSTOM_AT_KEY=at_override_key\nCUSTOM_AT_USER=sandbox\n",
+			cfg: &config.Config{
+				Version: 1,
+				Checks: []config.CheckConfig{
+					{
+						Name:        "at-prod",
+						Provider:    "africas_talking",
+						APIKeyEnv:   "CUSTOM_AT_KEY",
+						UsernameEnv: "CUSTOM_AT_USER",
+					},
+				},
+			},
+			providerFilter: "at-prod",
+			wantStatus:     model.StatusOK,
+			wantDetailSub:  "ready",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(tc.envContent), 0644); err != nil {
+				t.Fatal(err)
+			}
+			eng := engine.NewEngine(tc.cfg, config.NewSecretResolver(dir))
+			defer eng.CloseIdleConnections()
+
+			res, err := eng.Run(context.Background(), engine.CheckOptions{
+				Timeout:   2 * time.Second,
+				Directory: dir,
+				Providers: []string{tc.providerFilter},
+				DryRun:    true,
+			})
+			if err != nil {
+				t.Fatalf("dry-run failed: %v", err)
+			}
+			if res.Total != 1 || len(res.Results) != 1 {
+				t.Fatalf("expected 1 result, got total=%d results=%+v", res.Total, res.Results)
+			}
+			got := res.Results[0]
+			if got.Status != tc.wantStatus {
+				t.Fatalf("status = %s, want %s (details=%q)", got.Status, tc.wantStatus, got.Details)
+			}
+			if !strings.Contains(got.Details, tc.wantDetailSub) {
+				t.Errorf("details = %q, want substring %q", got.Details, tc.wantDetailSub)
+			}
+			if tc.forbidSecret != "" && strings.Contains(got.Details, tc.forbidSecret) {
+				t.Errorf("details leaked secret value %q: %q", tc.forbidSecret, got.Details)
+			}
+		})
 	}
 }

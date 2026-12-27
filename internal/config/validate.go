@@ -798,6 +798,23 @@ func evaluateTargetCredentials(targetName, providerID string, isNamed bool, pCfg
 	return readiness, missing
 }
 
+// CheckTargetCredentials evaluates all required credential slots for a known
+// provider, resolving each slot from its configured override env var when set
+// or from its default env aliases otherwise. When providerID has no declared
+// credential spec (such as synthetic test providers), known is false.
+func CheckTargetCredentials(providerID string, pCfg ProviderConfig, resolver *SecretResolver) (ready bool, missing []string, known bool) {
+	normID := NormalizeProviderID(providerID)
+	if _, ok := providerCredentialSpecs[normID]; !ok {
+		return false, nil, false
+	}
+	if resolver == nil {
+		resolver = &SecretResolver{}
+	}
+	secrets := newSecretCollector()
+	readiness, missingDesc := evaluateTargetCredentials(normID, normID, false, pCfg, resolver, secrets)
+	return readiness.Status == "ready", missingDesc, true
+}
+
 func sortedStringKeys(m map[string]string) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {

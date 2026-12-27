@@ -311,18 +311,28 @@ func (e *Engine) Run(parentCtx context.Context, opts CheckOptions) (*EngineResul
 		dryResults := make([]model.ProviderResult, 0, len(targets))
 		okCount, warnCount := 0, 0
 		for _, t := range targets {
-			detected := hasAnyOverrideEnvSet(t.cfg, e.resolver)
-			if !detected && !hasExplicitOverrideFields(t.cfg) {
-				detected = t.provider.Detect(e.resolver)
+			detected, missingSlots, known := config.CheckTargetCredentials(t.provider.ID(), t.cfg, e.resolver)
+			if !known {
+				detected = hasAnyOverrideEnvSet(t.cfg, e.resolver)
+				if !detected && !hasExplicitOverrideFields(t.cfg) {
+					detected = t.provider.Detect(e.resolver)
+				}
 			}
 			st := model.StatusOK
 			statusLabel := "Credentials detected locally (ready)"
 			if !detected {
 				st = model.StatusWarn
-				statusLabel = "Credentials not detected locally (live check would report missing keys)"
+				if len(missingSlots) > 0 {
+					statusLabel = fmt.Sprintf("Missing required credentials locally (%s)", strings.Join(missingSlots, "; "))
+				} else {
+					statusLabel = "Credentials not detected locally (live check would report missing keys)"
+				}
 				warnCount++
 			} else {
 				okCount++
+			}
+			if e.resolver != nil {
+				statusLabel = config.ScrubSecrets(statusLabel, e.resolver.ResolvedSecrets())
 			}
 			dryResults = append(dryResults, model.ProviderResult{
 				ID:        t.targetID,
